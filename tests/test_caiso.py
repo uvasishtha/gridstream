@@ -21,6 +21,11 @@ def test_request_window_is_california_day_in_utc():
     assert end == datetime(2025, 1, 16, 8, tzinfo=timezone.utc)
 
 
+def test_request_window_accounts_for_daylight_saving():
+    start, end = request_window(date(2025, 3, 9))
+    assert (end - start).total_seconds() == 23 * 3600
+
+
 def test_url_uses_documented_endpoint_and_parameters():
     start, end = request_window(date(2025, 4, 15))
     url = build_url(start, end)

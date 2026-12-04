@@ -8,6 +8,7 @@ from datetime import date, datetime, time, timedelta, timezone
 import hashlib
 import io
 import logging
+import math
 from pathlib import Path
 import time as time_module
 from typing import Callable, Iterable
@@ -124,9 +125,12 @@ def parse_archive(payload: bytes, market_run_id: str = "DAM") -> list[DemandReco
             demand = float(row[demand_col])
         except (ValueError, TypeError, KeyError) as exc:
             raise IngestionError(f"Invalid CAISO row at CSV line {line}") from exc
-        if end <= start or demand < 0:
+        if end <= start or not math.isfinite(demand) or demand < 0:
             raise IngestionError(f"Invalid interval or negative demand at CSV line {line}")
-        records.append(DemandRecord(start, end, market_run_id, row[area_col].strip(), demand))
+        area = (row[area_col] or "").strip()
+        if not area:
+            raise IngestionError(f"Missing area at CSV line {line}")
+        records.append(DemandRecord(start, end, market_run_id, area, demand))
     if not records:
         raise IngestionError("CAISO CSV contains no demand records")
     return records
