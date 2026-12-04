@@ -174,6 +174,12 @@ def ingest_trade_date(
             [(r.interval_start, r.interval_end, r.market_run_id, r.area, r.demand_mw, SOURCE, fetched_at)
              for r in records],
         )
+        connection.execute(
+            """INSERT OR REPLACE INTO ops.ingestion_metadata
+            VALUES ('demand_forecast', ?, 'success', ?, ?, NULL)""",
+            [trade_date, len(records), fetched_at],
+        )
+        connection.execute("DELETE FROM ops.failed_ingestions WHERE dataset='demand_forecast' AND trade_date=?", [trade_date])
         connection.execute("COMMIT")
     except Exception:
         connection.execute("ROLLBACK")

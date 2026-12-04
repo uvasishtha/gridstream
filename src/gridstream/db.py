@@ -16,6 +16,7 @@ def connect(path: Path | str) -> duckdb.DuckDBPyConnection:
 def initialize_schema(connection: duckdb.DuckDBPyConnection) -> None:
     connection.execute("CREATE SCHEMA IF NOT EXISTS raw")
     connection.execute("CREATE SCHEMA IF NOT EXISTS analytics")
+    connection.execute("CREATE SCHEMA IF NOT EXISTS ops")
     connection.execute(
         """
         CREATE TABLE IF NOT EXISTS raw.caiso_responses (
@@ -30,6 +31,19 @@ def initialize_schema(connection: duckdb.DuckDBPyConnection) -> None:
         )
         """
     )
+    connection.execute("""CREATE TABLE IF NOT EXISTS ops.ingestion_metadata (
+        dataset VARCHAR NOT NULL, trade_date DATE NOT NULL, status VARCHAR NOT NULL,
+        records_processed BIGINT NOT NULL DEFAULT 0, last_success_at TIMESTAMPTZ,
+        last_error VARCHAR, PRIMARY KEY(dataset, trade_date))""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS ops.pipeline_runs (
+        run_id VARCHAR PRIMARY KEY, pipeline VARCHAR NOT NULL, started_at TIMESTAMPTZ NOT NULL,
+        finished_at TIMESTAMPTZ, successful_dates VARCHAR NOT NULL DEFAULT '',
+        failed_dates VARCHAR NOT NULL DEFAULT '', records_processed BIGINT NOT NULL DEFAULT 0,
+        status VARCHAR NOT NULL)""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS ops.failed_ingestions (
+        dataset VARCHAR NOT NULL, trade_date DATE NOT NULL, failed_at TIMESTAMPTZ NOT NULL,
+        error VARCHAR NOT NULL, attempts INTEGER NOT NULL DEFAULT 1,
+        PRIMARY KEY(dataset, trade_date))""")
     connection.execute(
         """
         CREATE TABLE IF NOT EXISTS analytics.demand_forecast (
