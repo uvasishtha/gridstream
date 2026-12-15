@@ -49,7 +49,8 @@ src/gridstream/       clients, DuckDB schema, pipeline, quality checks, CLI
 tests/                mocked response, timezone, recovery, quality, and DAG tests
 airflow/dags/          daily, backfill, recovery, quality, and dbt DAGs
 dbt/models/            staging, intermediate, and analytical models
-Dockerfile.airflow     Python 3.12 Airflow image with GridStream and dbt
+Dockerfile.airflow     Python 3.12 Airflow image with GridStream
+Dockerfile.dbt         Isolated dbt image for transformations
 docker-compose.yml     Airflow, Postgres metadata database, persistent data volume
 ```
 
@@ -103,7 +104,7 @@ gridstream quality --dataset wholesale_prices --date 2025-04-15
 
 ## Docker and Airflow
 
-Docker Compose runs Airflow 2.10.5 on Python 3.12, PostgreSQL for Airflow metadata, and a persistent GridStream data volume. The Docker image supports the Apple Silicon `arm64` platform through the upstream multi-platform Airflow image. Airflow's global parallelism is set to one so tasks from separate DAGs do not write DuckDB concurrently.
+Docker Compose runs Airflow 2.10.5 on Python 3.12, PostgreSQL for Airflow metadata, and a persistent GridStream data volume. The dbt task runs in its own Python 3.12 container so dbt dependencies stay isolated from Airflow's pinned dependencies. The scheduler uses the local Docker socket to start that container and mounts the shared GridStream data volume into it. Airflow's global parallelism is set to one so tasks from separate DAGs do not write DuckDB concurrently. The Docker images support Apple Silicon through multi-platform base images.
 
 Set local secrets before starting (choose URL-safe values for the database password):
 
@@ -111,7 +112,7 @@ Set local secrets before starting (choose URL-safe values for the database passw
 cp .env.example .env
 # Edit .env and set AIRFLOW_DB_PASSWORD, AIRFLOW_SECRET_KEY,
 # AIRFLOW_ADMIN_USERNAME, and AIRFLOW_ADMIN_PASSWORD.
-docker compose build
+docker compose --profile dbt build
 docker compose up airflow-init
 docker compose up -d
 docker compose ps
@@ -119,7 +120,7 @@ docker compose ps
 
 Open `http://localhost:8080`. Set schedule overrides in `.env` with `GRIDSTREAM_DAILY_SCHEDULE`, `GRIDSTREAM_RECOVERY_SCHEDULE`, `GRIDSTREAM_QUALITY_SCHEDULE`, and `GRIDSTREAM_DBT_SCHEDULE`; cron expressions use America/Los_Angeles time. The historical backfill DAG is manual and has start/end parameters. Its range must remain bounded. Stop services with `docker compose down`; persistent named volumes are retained. `docker compose down -v` deletes those volumes.
 
-DAGs include daily ingestion and quality tasks, manual bounded forecast backfill, failed forecast-date recovery, standalone quality validation, and dbt source-freshness/build. Airflow retries and task/DAG timeouts are configured in the DAG files. The daily schedule assumes prior-day reports are published by 09:30 Pacific; tune it to observed CAISO publication latency.
+DAGs include daily ingestion and quality tasks, manual bounded forecast backfill, failed forecast-date recovery, standalone quality validation, and dbt source-freshness/build. The dbt-runner Compose service is build-only; Airflow launches it for each scheduled dbt task. Airflow retries and task/DAG timeouts are configured in the DAG files. The daily schedule assumes prior-day reports are published by 09:30 Pacific; tune it to observed CAISO publication latency.
 
 ## dbt
 

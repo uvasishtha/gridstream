@@ -19,6 +19,7 @@ services:
       dockerfile: Dockerfile.airflow
     depends_on:
       postgres: {condition: service_healthy}
+      airflow-volume-init: {condition: service_completed_successfully}
     environment: &airflow-env
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
@@ -45,15 +46,36 @@ services:
       --password \"$$AIRFLOW_ADMIN_PASSWORD\" --firstname Grid --lastname Stream
       --role Admin --email local@example.invalid || airflow users list | grep -q \"$$AIRFLOW_ADMIN_USERNAME\")"
 
+  airflow-volume-init:
+    image: python:3.12-slim
+    user: "0:0"
+    volumes:
+      - gridstream-data:/gridstream-data
+      - airflow-logs:/airflow-logs
+    command:
+      - sh
+      - -c
+      - |
+        for dir in /gridstream-data /airflow-logs; do
+          owner="$$(stat -c %u "$$dir")"
+          if [ "$$owner" != "50000" ]; then chown -R 50000:0 "$$dir"; fi
+        done
+
   airflow-scheduler:
     build: {context: ., dockerfile: Dockerfile.airflow}
     depends_on:
       airflow-init: {condition: service_completed_successfully}
     environment: *airflow-env
-    volumes: *gridstream-volumes
+    # DockerOperator starts the separately built dbt container for transformations.
+    volumes:
+      - .:/opt/airflow/gridstream
+      - gridstream-data:/opt/airflow/gridstream/data
+      - airflow-logs:/opt/airflow/logs
+      - ./airflow/dags:/opt/airflow/dags:ro
+      - /var/run/docker.sock:/var/run/docker.sock
     command: scheduler
     healthcheck:
-      test: ["CMD", "airflow", "jobs", "check", "--job-type", "SchedulerJob", "--hostname", "$${HOSTNAME}"]
+      test: ["CMD-SHELL", "airflow jobs check --job-type SchedulerJob --hostname \"$(hostname)\""]
       interval: 30s
       timeout: 10s
       retries: 5
@@ -73,7 +95,16 @@ services:
       timeout: 10s
       retries: 5
 
+  dbt-runner:
+    profiles: [dbt]
+    image: gridstream-dbt:local
+    build:
+      context: .
+      dockerfile: Dockerfile.dbt
+    command: ["dbt", "--help"]
+
 volumes:
   postgres-data:
   gridstream-data:
+    name: gridstream_gridstream-data
   airflow-logs:

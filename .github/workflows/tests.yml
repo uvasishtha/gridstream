@@ -25,6 +25,6 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: python -m pip install "apache-airflow==2.10.5" --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-2.10.5/constraints-3.12.txt"
+      - run: python -m pip install "apache-airflow==2.10.5" "apache-airflow-providers-docker" --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-2.10.5/constraints-3.12.txt"
       - run: python -c "from airflow.models import DagBag; bag=DagBag('airflow/dags', include_examples=False); print(bag.dag_ids); assert not bag.import_errors, bag.import_errors"
 
