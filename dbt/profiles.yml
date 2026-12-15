@@ -1,0 +1,8 @@
+gridstream:
+  target: local
+  outputs:
+    local:
+      type: duckdb
+      path: "{{ env_var('GRIDSTREAM_DATABASE', 'data/gridstream.duckdb') }}"
+      schema: dbt
+      threads: 1
