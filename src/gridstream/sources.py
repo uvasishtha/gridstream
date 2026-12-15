@@ -3,20 +3,26 @@
 from __future__ import annotations
 
 import csv
-from dataclasses import dataclass
-from datetime import date, datetime, timezone
+import hashlib
 import io
 import math
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Callable
-import hashlib
 from urllib.parse import urlencode
 from zipfile import BadZipFile, ZipFile
 
-from gridstream.caiso import IngestionError, _column, _parse_timestamp, fetch_archive, parse_archive, request_window
+from gridstream.caiso import (
+    IngestionError,
+    _column,
+    _parse_timestamp,
+    fetch_archive,
+    parse_archive,
+    request_window,
+)
 from gridstream.db import connect
 
-UTC = timezone.utc
 BASE_URL = "https://oasis.caiso.com/oasisapi/SingleZip"
 DEFAULT_HUB_NODE = "TH_SP15_GEN-APND"
 
