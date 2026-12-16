@@ -30,7 +30,7 @@ Keep the project local and data-backed. Build a Streamlit dashboard over DuckDB 
 - [x] Document clean local setup, reproducible commands, model semantics, and data limitations
 - [x] Validate a 36-day live CAISO backfill, dbt transformations, model outputs, anomaly results, and dashboard queries
 - [ ] Capture a representative browser screenshot for the README
-- [ ] Publish the completed Phase 3 branch and review GitHub Actions results
+- [x] Publish the Phase 3 branch and review GitHub Actions results
 
 ### Proposed local architecture
 
