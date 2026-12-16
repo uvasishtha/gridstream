@@ -34,3 +34,41 @@ models:
     columns:
       - name: area
         tests: [not_null]
+  - name: mart_hourly_actual_demand
+    columns:
+      - name: interval_start
+        tests: [not_null]
+      - name: demand_mw
+        tests: [not_null]
+      - name: source_intervals
+        tests: [not_null]
+  - name: mart_daily_actual_demand
+    columns:
+      - name: trade_date
+        tests: [not_null]
+      - name: energy_mwh
+        tests: [not_null]
+  - name: mart_demand_patterns
+    columns:
+      - name: median_demand_mw
+        tests: [not_null]
+  - name: mart_forecast_accuracy
+    columns:
+      - name: matched_intervals
+        tests: [not_null]
+      - name: absolute_actual_mwh
+        tests: [not_null]
+  - name: mart_price_volatility
+    columns:
+      - name: hourly_intervals
+        tests: [not_null]
+      - name: price_volatility_stddev_per_mwh
+        tests: [not_null]
+      - name: largest_hourly_price_change_per_mwh
+        tests: [not_null]
+  - name: mart_hourly_prices
+    columns:
+      - name: interval_start
+        tests: [not_null]
+      - name: price_per_mwh
+        tests: [not_null]

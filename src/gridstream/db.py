@@ -17,6 +17,7 @@ def initialize_schema(connection: duckdb.DuckDBPyConnection) -> None:
     connection.execute("CREATE SCHEMA IF NOT EXISTS raw")
     connection.execute("CREATE SCHEMA IF NOT EXISTS analytics")
     connection.execute("CREATE SCHEMA IF NOT EXISTS ops")
+    connection.execute("CREATE SCHEMA IF NOT EXISTS dbt")
     connection.execute(
         """
         CREATE TABLE IF NOT EXISTS raw.caiso_responses (
@@ -71,4 +72,25 @@ def initialize_schema(connection: duckdb.DuckDBPyConnection) -> None:
         )
         """
     )
+    connection.execute("""CREATE TABLE IF NOT EXISTS analytics.forecast_runs (
+        run_id VARCHAR PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL, area VARCHAR NOT NULL,
+        training_start TIMESTAMPTZ NOT NULL, training_end TIMESTAMPTZ NOT NULL,
+        evaluation_start TIMESTAMPTZ NOT NULL, evaluation_end TIMESTAMPTZ NOT NULL,
+        forecast_start TIMESTAMPTZ NOT NULL, forecast_end TIMESTAMPTZ NOT NULL,
+        feature_set VARCHAR NOT NULL, model_metadata VARCHAR NOT NULL)""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS analytics.forecast_metrics (
+        run_id VARCHAR NOT NULL, model_name VARCHAR NOT NULL, evaluated_intervals INTEGER NOT NULL,
+        mae_mw DOUBLE NOT NULL, rmse_mw DOUBLE NOT NULL, wape_percent DOUBLE NOT NULL,
+        bias_mw DOUBLE NOT NULL, PRIMARY KEY(run_id, model_name))""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS analytics.model_forecasts (
+        run_id VARCHAR NOT NULL, model_name VARCHAR NOT NULL, area VARCHAR NOT NULL,
+        interval_start TIMESTAMPTZ NOT NULL, horizon_hours INTEGER NOT NULL,
+        forecast_kind VARCHAR NOT NULL, forecast_mw DOUBLE NOT NULL, actual_mw DOUBLE,
+        PRIMARY KEY(run_id, model_name, interval_start, forecast_kind))""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS analytics.market_anomalies (
+        dataset VARCHAR NOT NULL, interval_start TIMESTAMPTZ NOT NULL, entity VARCHAR NOT NULL,
+        metric VARCHAR NOT NULL, observed_value DOUBLE NOT NULL, seasonal_median DOUBLE NOT NULL,
+        robust_z DOUBLE NOT NULL, direction VARCHAR NOT NULL, explanation VARCHAR NOT NULL,
+        detected_at TIMESTAMPTZ NOT NULL,
+        PRIMARY KEY(dataset, interval_start, entity, metric))""")
 

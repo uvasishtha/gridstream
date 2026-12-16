@@ -1,6 +1,18 @@
 # GridStream
 
-GridStream ingests CAISO OASIS data into DuckDB and builds documented dbt analyses. Phase 2 preserves the Phase 1 forecast command and adds bounded backfills, missing-date recovery, actual demand, day-ahead hub LMP prices, data-quality history, Airflow orchestration, and local Docker services.
+GridStream ingests CAISO OASIS data into DuckDB and turns it into tested analytical marts, evaluated demand forecasts, explainable price and demand anomaly flags, and an interactive local dashboard. It preserves bounded, recoverable ingestion workflows, raw archival, dbt transformations, and optional Airflow orchestration.
+
+![GridStream dashboard showing real CAISO demand, day-ahead prices, and detected demand anomalies](docs/images/gridstream-dashboard.png)
+
+*Live CAISO sample, CA ISO-TAC demand and SP15 day-ahead LMP, November 11–December 10, 2026. The dashboard is interactive when run locally.*
+
+### Technology stack
+
+- **Python and DuckDB** for ingestion, raw response archival, data quality, model outputs, and local analytical storage.
+- **dbt Core with dbt-duckdb** for tested, lineage-aware demand, forecast-accuracy, and price marts.
+- **scikit-learn** for the evaluated recursive demand model; seasonal robust statistics for interpretable anomaly flags.
+- **Streamlit and Plotly** for local interactive exploration of demand, forecasts, price volatility, and anomalies.
+- **Apache Airflow, Docker Compose, and PostgreSQL** for optional local orchestration and Airflow metadata; Airflow and dbt run in separate containers to preserve dependency constraints.
 
 ## Data sources and semantics
 
@@ -36,6 +48,13 @@ flowchart LR
     AIR --> L
     AIR --> Q
     DBT --> MART[Demand, forecast error, price, peak/off-peak analyses]
+    AD --> MODEL[Leakage-safe demand evaluation and forecasts]
+    AD --> ANOM[Seasonal demand and price anomalies]
+    P --> ANOM
+    MODEL --> OUT[Forecast runs, metrics, anomaly flags in DuckDB]
+    ANOM --> OUT
+    MART --> DASH[Streamlit local dashboard]
+    OUT --> DASH
 ```
 
 DuckDB is the analytical store. `raw.caiso_responses` holds the exact source bytes and request metadata. `analytics` contains idempotent normalized data. `ops` records date-level status, pipeline runs, failed dates, and quality results. Each normalized relation has a primary key and ingestion uses transactional upserts. California trade dates are converted from Pacific midnight to UTC; the elapsed hours in a trade day are 23, 24, or 25 across daylight-saving transitions.
@@ -56,17 +75,17 @@ docker-compose.yml     Airflow, Postgres metadata database, persistent data volu
 
 ## Local setup
 
-Python 3.11 or newer is required for core ingestion. Use Python 3.12 for local dbt and Airflow runs; Airflow is pinned to a Python 3.12 container. The host's Python 3.14 can run GridStream core and tests, but dbt's pinned dependencies currently require Python 3.12.
+Use Python 3.12 for the complete local workflow, including dbt. Airflow runs in its pinned Python 3.12 container. Python 3.11 or newer can run the core ingestion package, but Python 3.12 is the tested setup for the full portfolio workflow.
 
 ```bash
-python3 -m venv .venv
+python3.12 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e '.[dev]'
+python -m pip install -e '.[dev,analytics,dashboard]'
 pytest
-ruff check src tests
+ruff check src tests airflow/dags
 ```
 
-For local dbt commands, install the analytics extra in a Python 3.12 environment with `python -m pip install -e '.[dev,analytics]'`.
+Use Python 3.12 for the complete portfolio workflow. The `analytics` extra installs dbt and scikit-learn; `dashboard` installs Streamlit and Plotly. Airflow remains isolated in its Docker image so its pinned dependencies are unaffected.
 
 The CLI reads `GRIDSTREAM_DATABASE`, `GRIDSTREAM_RAW_DIR`, and `GRIDSTREAM_LOG_LEVEL`. Defaults are `data/gridstream.duckdb`, `data/raw`, and `INFO`. No CAISO credentials are required.
 
@@ -132,7 +151,78 @@ dbt build --project-dir dbt --profiles-dir dbt
 dbt docs generate --project-dir dbt --profiles-dir dbt
 ```
 
-Models provide hourly and daily demand, forecast-versus-actual joins, MAE/RMSE by trade date and area, day-ahead price trends by node, analytical peak/off-peak demand, and separate regional area rows. `mart_daily_demand` filters to `CA ISO-TAC` to avoid overlapping geographic double counting. Forecast errors are emitted only where forecast and actual interval/area keys match.
+Models provide hourly and daily forecast and actual demand, local hour-of-week demand profiles, matched forecast accuracy (MAE, RMSE, bias, and WAPE) by trade date and area, and hourly/daily day-ahead price volatility by node. `mart_daily_demand` filters to `CA ISO-TAC` to avoid overlapping geographic double counting. Forecast errors are emitted only where forecast and actual interval/area keys match. WAPE is undefined (NULL) when the absolute actual-demand denominator is zero; MAE and RMSE remain available. Price volatility includes population standard deviation and the largest adjacent hourly price change; the $100/MWh change count is descriptive, not a market alarm threshold.
+
+## Forecasts, anomalies, and dashboard
+
+The forecast command uses hourly CAISO `ACTUAL` demand for the selected area (default `CA ISO-TAC`). It requires at least 168 hours for the weekly seasonal lag, enough complete history to train, and a complete evaluation window. It evaluates a recursive seven-day holdout by default, then emits the next 24 hours from models retrained on all available actuals:
+
+```bash
+gridstream forecast --area 'CA ISO-TAC' --evaluation-days 7 --forecast-hours 24
+```
+
+The benchmark is a seasonal-naive forecast using demand from 168 hours earlier. The comparison model is a fixed-seed scikit-learn random forest using Pacific hour, weekday, annual cycle, 24-hour and 168-hour lags, and a trailing 24-hour mean. Both validation forecasts advance recursively: each predicted hour, never the corresponding held-out actual, becomes input to the next forecast. Evaluation records MAE, RMSE, WAPE, and signed bias in MW in `analytics.forecast_metrics`; every evaluation and future prediction, run, feature list, model parameters, and library version are stored in DuckDB. Judge the tree model against the observed holdout results; GridStream does not promise that it will beat the baseline.
+
+On a live 36-day CAISO sample (2026-11-05 through 2026-12-10), the final seven-day holdout (2026-12-04 through 2026-12-10) produced:
+
+| Model | MAE (MW) | RMSE (MW) | WAPE | Bias (MW) |
+| --- | ---: | ---: | ---: | ---: |
+| Seasonal naive (168-hour lag) | 1,368.6 | 1,671.1 | 5.25% | -1,095.4 |
+| Random forest | 1,294.5 | 1,726.2 | 4.96% | +770.0 |
+
+The random forest lowered MAE and WAPE on this holdout, but had worse RMSE and changed from under-forecasting to over-forecasting. This is a mixed result from one short period, not evidence that the tree model is generally superior. Re-run the evaluation after each backfill and compare the persisted metrics.
+
+Anomaly checks compare each hourly demand or LMP observation with earlier observations for the same entity and Pacific weekday/hour over a rolling 56-day lookback:
+
+```bash
+gridstream anomalies --dataset all
+gridstream anomalies --dataset wholesale_prices --lookback-days 56 --minimum-history 4
+```
+
+A flag requires at least four prior seasonal observations and a robust deviation of at least 3.5 scaled median absolute deviations. A dispersion floor (at least $50/MWh for prices or 50 MW for demand, adjusted to 25% of the price median or 5% of the demand median) prevents zero historical dispersion from creating infinite scores. Each row in `analytics.market_anomalies` records its observed value, seasonal median, robust score, direction, and explanation. Re-running replaces the selected dataset's flag set so revised source data can clear old flags. These are statistical review cues, not forecasts or proof of market misconduct.
+
+In the live 2026-11-05 through 2026-12-10 sample, the detector flagged 28 CA ISO-TAC demand intervals and no LMP intervals for the selected SP15 node. The empty price result is preserved as a real observation, not replaced with synthetic demonstration flags; isolated fixtures test that historical price spikes are detected and explained.
+
+Launch the local dashboard after installing the extras and building the marts:
+
+```bash
+streamlit run src/gridstream/dashboard.py
+```
+
+The dashboard reads the DuckDB file selected in its sidebar (default `GRIDSTREAM_DATABASE`), and has Pacific trade-date, area, and node filters. It displays actual demand, matched CAISO forecast accuracy, model holdout and future forecasts, day-ahead prices, daily price distribution, anomaly markers and explanations, source coverage, and explicit empty states when data or model runs are unavailable. It reads real ingested CAISO rows only; tests use isolated fixtures and the dashboard never fabricates demo observations.
+
+### Run with previously ingested local data
+
+No CAISO requests are made in this workflow. Point every command at an existing GridStream DuckDB database containing ingested demand and price history; the raw archive is not needed to query or rebuild analytics:
+
+```bash
+export GRIDSTREAM_DATABASE=/path/to/gridstream.duckdb
+dbt source freshness --project-dir dbt --profiles-dir dbt
+dbt build --project-dir dbt --profiles-dir dbt
+gridstream forecast --area 'CA ISO-TAC'
+gridstream anomalies --dataset all
+streamlit run src/gridstream/dashboard.py
+```
+
+If the database is already at the default `data/gridstream.duckdb`, no environment variable is required. Keep `GRIDSTREAM_DATABASE` set to the same file for GridStream, dbt, and the dashboard.
+
+### Ingest live CAISO data, then build the demo
+
+This workflow makes live requests to CAISO OASIS. In a fresh clone, the database and raw archives start empty and are intentionally not included in Git. Choose a bounded multi-week window (forecasting requires several complete weeks of hourly actual demand), then build and score the outputs:
+
+```bash
+export GRIDSTREAM_DATABASE=data/gridstream.duckdb
+export GRIDSTREAM_RAW_DIR=data/raw
+gridstream backfill --start 2026-10-01 --end 2026-11-07 \
+  --datasets demand_forecast actual_demand wholesale_prices --interval 3
+dbt source freshness --project-dir dbt --profiles-dir dbt
+dbt build --project-dir dbt --profiles-dir dbt
+gridstream forecast --area 'CA ISO-TAC'
+gridstream anomalies --dataset all
+streamlit run src/gridstream/dashboard.py
+```
+
+The backfill makes one CAISO request per selected dataset and trade date; start with a smaller range to confirm endpoint availability and allow time for OASIS responses. The example dates are a bounded command template and may need to be adjusted to dates currently available from OASIS. CAISO's published history and late/revised actuals limit the available forecast training window; report the actual run's date range and metrics when demonstrating the project. Compose's DuckDB lives in a named container volume; host-run dashboard commands use the host database path, so use the same `GRIDSTREAM_DATABASE` for local ingestion, dbt, forecasting, anomaly detection, and Streamlit.
 
 ## Data quality and tests
 
@@ -140,11 +230,11 @@ Models provide hourly and daily demand, forecast-versus-actual joins, MAE/RMSE b
 
 ```bash
 pytest
-ruff check src tests
+ruff check src tests airflow/dags
 dbt parse --project-dir dbt --profiles-dir dbt --no-partial-parse
 ```
 
-Tests use deterministic ZIP/CSV fixtures and injected fetchers; no unbounded or historical live API requests are run by CI. GitHub Actions runs unit tests, lint, dbt parse, and Airflow DAG import validation.
+Tests use deterministic ZIP/CSV fixtures for ingestion, leakage-safe forecasting, model persistence, seasonal anomaly history, dbt mart values, and dashboard query helpers; no unbounded live API requests run in CI. GitHub Actions installs the complete local analytics/dashboard extras and runs unit/integration tests, lint, dbt parse, and Airflow DAG import validation.
 
 ## Troubleshooting and limits
 
@@ -158,4 +248,4 @@ Tests use deterministic ZIP/CSV fixtures and injected fetchers; no unbounded or 
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md) for forecasting and anomaly-detection follow-on work.
+See [ROADMAP.md](ROADMAP.md) for completed MVP scope and longer-term enhancements.
