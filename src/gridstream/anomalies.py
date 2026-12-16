@@ -140,18 +140,22 @@ def detect_anomalies(
 
 def detect_all_anomalies(
     database_path: Path | str = "data/gridstream.duckdb",
+    lookback_days: int = DEFAULT_LOOKBACK_DAYS,
+    minimum_history: int = DEFAULT_MIN_HISTORY,
 ) -> list[AnomalySummary]:
     """Refresh demand and price outlier tables independently."""
     summaries = []
     for dataset in ("actual_demand", "wholesale_prices"):
         try:
-            summaries.append(detect_anomalies(database_path, dataset))
+            summaries.append(detect_anomalies(
+                database_path, dataset, lookback_days, minimum_history
+            ))
         except ValueError as error:
             if not str(error).startswith("No observations found"):
                 raise
             summaries.append(
                 AnomalySummary(dataset, observations=0, evaluated=0, anomalies=0,
-                               lookback_days=DEFAULT_LOOKBACK_DAYS,
-                               minimum_history=DEFAULT_MIN_HISTORY)
+                               lookback_days=lookback_days,
+                               minimum_history=minimum_history)
             )
     return summaries

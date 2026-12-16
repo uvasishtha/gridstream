@@ -6,7 +6,7 @@ import logging
 from dataclasses import asdict
 from datetime import date, timedelta
 
-from gridstream.anomalies import detect_anomalies
+from gridstream.anomalies import detect_all_anomalies, detect_anomalies
 from gridstream.caiso import ingest_trade_date
 from gridstream.forecasting import run_forecast, summary_as_dict
 from gridstream.pipeline import run_backfill, run_incremental
@@ -86,11 +86,14 @@ def main() -> None:
         print(json.dumps(summary_as_dict(summary), indent=2))
         return
     if args.command == "anomalies":
-        datasets = ("actual_demand", "wholesale_prices") if args.dataset == "all" else (args.dataset,)
-        summaries = [
-            detect_anomalies(settings.database_path, dataset, args.lookback_days, args.minimum_history)
-            for dataset in datasets
-        ]
+        if args.dataset == "all":
+            summaries = detect_all_anomalies(
+                settings.database_path, args.lookback_days, args.minimum_history
+            )
+        else:
+            summaries = [detect_anomalies(
+                settings.database_path, args.dataset, args.lookback_days, args.minimum_history
+            )]
         print(json.dumps([asdict(summary) for summary in summaries], indent=2))
         return
     count = ingest_trade_date(args.date, settings.database_path, settings.raw_dir, args.market_run)

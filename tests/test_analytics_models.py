@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from gridstream.anomalies import detect_anomalies
+from gridstream.anomalies import detect_all_anomalies, detect_anomalies
 from gridstream.db import initialize_schema
 from gridstream.forecasting import build_features, run_forecast
 
@@ -170,3 +170,24 @@ def test_anomaly_detection_requires_real_history(tmp_path):
     con.close()
     with pytest.raises(ValueError, match="No observations"):
         detect_anomalies(database, "wholesale_prices")
+
+
+def test_detect_all_reports_missing_source_without_discarding_available_results(tmp_path):
+    database = tmp_path / "partial-sources.duckdb"
+    con = duckdb.connect(str(database))
+    initialize_schema(con)
+    now = datetime.now(UTC)
+    start = datetime(2025, 1, 6, 16, tzinfo=UTC)
+    rows = [
+        (start + timedelta(days=7 * week), start + timedelta(days=7 * week + 1),
+         "CA ISO-TAC", value, "fixture", now)
+        for week, value in enumerate((15_000, 15_100, 14_900, 15_000, 18_000))
+    ]
+    con.executemany("INSERT INTO analytics.actual_demand VALUES (?, ?, ?, ?, ?, ?)", rows)
+    con.close()
+
+    summaries = detect_all_anomalies(database)
+
+    assert [(item.dataset, item.observations, item.anomalies) for item in summaries] == [
+        ("actual_demand", 5, 1), ("wholesale_prices", 0, 0)
+    ]
