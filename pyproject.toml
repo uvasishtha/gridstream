@@ -5,14 +5,15 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "gridstream"
 version = "0.1.0"
-description = "CAISO electricity data ingestion and forecasting foundation"
+description = "Local-first CAISO electricity data engineering and market analytics"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = ["duckdb>=1.1,<2"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<9", "ruff>=0.9,<1"]
-analytics = ["dbt-duckdb==1.9.4", "dbt-core==1.9.4"]
+analytics = ["dbt-duckdb==1.9.4", "dbt-core==1.9.4", "scikit-learn>=1.5,<2"]
+dashboard = ["streamlit>=1.49,<2", "plotly>=5.24,<7"]
 
 [project.scripts]
 gridstream = "gridstream.cli:main"
