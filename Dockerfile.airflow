@@ -1,0 +1,9 @@
+FROM apache/airflow:2.10.5-python3.12
+USER airflow
+WORKDIR /opt/airflow/gridstream
+COPY --chown=airflow:0 pyproject.toml README.md ./
+COPY --chown=airflow:0 src ./src
+
+# Keep Airflow and the GridStream CLI on Airflow's tested dependency set.
+RUN pip install --no-cache-dir -e . 'apache-airflow==2.10.5' 'apache-airflow-providers-docker' \
+    --constraint 'https://raw.githubusercontent.com/apache/airflow/constraints-2.10.5/constraints-3.12.txt'

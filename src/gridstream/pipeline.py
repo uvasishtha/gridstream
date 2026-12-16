@@ -2,23 +2,19 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
 import logging
-from pathlib import Path
 import time
-from typing import Callable
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from uuid import uuid4
-
-import duckdb
 
 from gridstream.caiso import ingest_trade_date
 from gridstream.db import connect
+from gridstream.sources import ingest_actual_demand, ingest_lmp
 
 LOGGER = logging.getLogger(__name__)
-UTC = timezone.utc
-
-
 @dataclass(frozen=True)
 class IngestionSummary:
     run_id: str
@@ -44,23 +40,43 @@ def run_backfill(
     retry_failed_only: bool = False,
     force: bool = False,
     market_run_id: str = "DAM",
+    datasets: tuple[str, ...] = ("demand_forecast",),
     ingest: Callable[..., int] = ingest_trade_date,
+    ingesters: dict[str, Callable[[date, Path | str, Path | str], int]] | None = None,
     sleeper: Callable[[float], None] = time.sleep,
 ) -> IngestionSummary:
     """Process every date in an inclusive, bounded range and record outcomes."""
     if request_interval_seconds < 0:
         raise ValueError("request interval cannot be negative")
     dates = _all_dates(start, end)
+    supported = {"demand_forecast", "actual_demand", "wholesale_prices"}
+    if not datasets or set(datasets) - supported:
+        raise ValueError(f"datasets must be selected from {sorted(supported)}")
+    clients: dict[str, Callable[[date, Path | str, Path | str], int]] = {
+        "demand_forecast": lambda day, db, raw: ingest_trade_date(day, db, raw, market_run_id),
+        "actual_demand": ingest_actual_demand,
+        "wholesale_prices": ingest_lmp,
+    }
+    if ingest is not ingest_trade_date:
+        clients["demand_forecast"] = lambda day, db, raw: ingest(day, db, raw, market_run_id)
+    if ingesters:
+        clients.update(ingesters)
     con = connect(database_path)
     try:
-        known = dict(con.execute("SELECT trade_date, status FROM ops.ingestion_metadata WHERE dataset='demand_forecast'").fetchall())
-        failed = {row[0] for row in con.execute("SELECT trade_date FROM ops.failed_ingestions WHERE dataset='demand_forecast'").fetchall()}
+        known = {(dataset, trade_date): status for dataset, trade_date, status in con.execute(
+            "SELECT dataset, trade_date, status FROM ops.ingestion_metadata WHERE dataset IN (?, ?, ?)",
+            ["demand_forecast", "actual_demand", "wholesale_prices"],
+        ).fetchall()}
+        failed = {(dataset, trade_date) for dataset, trade_date in con.execute(
+            "SELECT dataset, trade_date FROM ops.failed_ingestions WHERE dataset IN (?, ?, ?)",
+            ["demand_forecast", "actual_demand", "wholesale_prices"],
+        ).fetchall()}
     finally:
         con.close()
     if retry_failed_only:
-        dates = [day for day in dates if day in failed]
+        dates = [day for day in dates if any((dataset, day) in failed for dataset in datasets)]
     elif not force:
-        dates = [day for day in dates if known.get(day) != "success"]
+        dates = [day for day in dates if any(known.get((dataset, day)) != "success" for dataset in datasets)]
 
     run_id = str(uuid4())
     started = datetime.now(UTC)
@@ -71,30 +87,40 @@ def run_backfill(
     failures: list[date] = []
     records = 0
     for index, day in enumerate(dates):
-        try:
-            count = ingest(day, database_path, raw_dir, market_run_id)
-            successes.append(day)
-            records += count
-        except Exception as exc:
-            LOGGER.exception("Ingestion failed for trade date %s", day)
-            failures.append(day)
-            failed_at = datetime.now(UTC)
-            con = connect(database_path)
+        day_failed = False
+        for dataset in datasets:
+            if not force and known.get((dataset, day)) == "success":
+                continue
+            if retry_failed_only and (dataset, day) not in failed:
+                continue
             try:
-                con.execute("BEGIN TRANSACTION")
-                con.execute("""INSERT OR REPLACE INTO ops.ingestion_metadata
-                    VALUES ('demand_forecast', ?, 'failed', 0, NULL, ?)""", [day, str(exc)])
-                con.execute("""INSERT INTO ops.failed_ingestions VALUES ('demand_forecast', ?, ?, ?, 1)
-                    ON CONFLICT(dataset,trade_date) DO UPDATE SET failed_at=excluded.failed_at,
-                    error=excluded.error, attempts=ops.failed_ingestions.attempts+1""", [day, failed_at, str(exc)])
-                con.execute("COMMIT")
-            except Exception:
-                con.execute("ROLLBACK")
-                raise
-            finally:
-                con.close()
-        if index + 1 < len(dates) and request_interval_seconds:
-            sleeper(request_interval_seconds)
+                count = clients[dataset](day, database_path, raw_dir)
+                records += count
+            except Exception as exc:
+                LOGGER.exception("Ingestion failed for %s on trade date %s", dataset, day)
+                day_failed = True
+                failed_at = datetime.now(UTC)
+                con = connect(database_path)
+                try:
+                    con.execute("BEGIN TRANSACTION")
+                    con.execute("""INSERT OR REPLACE INTO ops.ingestion_metadata
+                        VALUES (?, ?, 'failed', 0, NULL, ?)""", [dataset, day, str(exc)])
+                    con.execute("""INSERT INTO ops.failed_ingestions VALUES (?, ?, ?, ?, 1)
+                        ON CONFLICT(dataset,trade_date) DO UPDATE SET failed_at=excluded.failed_at,
+                        error=excluded.error, attempts=ops.failed_ingestions.attempts+1""",
+                        [dataset, day, failed_at, str(exc)])
+                    con.execute("COMMIT")
+                except Exception:
+                    con.execute("ROLLBACK")
+                    raise
+                finally:
+                    con.close()
+            if (index + 1 < len(dates) or dataset != datasets[-1]) and request_interval_seconds:
+                sleeper(request_interval_seconds)
+        if day_failed:
+            failures.append(day)
+        else:
+            successes.append(day)
     finished = datetime.now(UTC)
     duration = (finished - started).total_seconds()
     status = "success" if not failures else ("failed" if not successes else "partial")

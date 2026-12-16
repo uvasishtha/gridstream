@@ -3,28 +3,25 @@
 from __future__ import annotations
 
 import csv
-from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta, timezone
 import hashlib
 import io
 import logging
 import math
-from pathlib import Path
 import time as time_module
-from typing import Callable, Iterable
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from zipfile import BadZipFile, ZipFile
-
-import duckdb
 
 from gridstream.db import connect
 
 LOGGER = logging.getLogger(__name__)
 BASE_URL = "https://oasis.caiso.com/oasisapi/SingleZip"
 SOURCE = "CAISO OASIS SLD_FCST"
-UTC = timezone.utc
 MAX_ATTEMPTS = 3
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 
@@ -138,7 +135,7 @@ def parse_archive(payload: bytes, market_run_id: str = "DAM") -> list[DemandReco
 
 def _parse_timestamp(value: str) -> datetime:
     value = value.strip()
-    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    parsed = datetime.fromisoformat(value)
     if parsed.tzinfo is None:
         # CAISO GMT columns may be serialized without a UTC suffix.
         parsed = parsed.replace(tzinfo=UTC)

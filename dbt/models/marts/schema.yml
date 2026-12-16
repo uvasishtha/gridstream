@@ -1,0 +1,36 @@
+version: 2
+models:
+  - name: mart_hourly_demand
+    columns:
+      - name: interval_start
+        tests: [not_null]
+      - name: demand_mw
+        tests: [not_null]
+      - name: analytical_peak_bucket
+        tests:
+          - accepted_values:
+              values: ['peak', 'off_peak']
+  - name: mart_daily_demand
+    columns:
+      - name: trade_date
+        tests: [not_null]
+      - name: area
+        tests:
+          - accepted_values:
+              values: ['CA ISO-TAC']
+  - name: mart_forecast_error
+    columns:
+      - name: mae_mw
+        tests: [not_null]
+      - name: rmse_mw
+        tests: [not_null]
+  - name: mart_price_trends
+    columns:
+      - name: node
+        tests: [not_null]
+      - name: average_price_per_mwh
+        tests: [not_null]
+  - name: mart_regional_consumption
+    columns:
+      - name: area
+        tests: [not_null]

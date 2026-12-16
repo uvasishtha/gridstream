@@ -11,7 +11,8 @@ requires-python = ">=3.11"
 dependencies = ["duckdb>=1.1,<2"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8,<9"]
+dev = ["pytest>=8,<9", "ruff>=0.9,<1"]
+analytics = ["dbt-duckdb==1.9.4", "dbt-core==1.9.4"]
 
 [project.scripts]
 gridstream = "gridstream.cli:main"

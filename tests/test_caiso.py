@@ -1,11 +1,17 @@
-from datetime import date, datetime, timezone
 import io
+from datetime import UTC, date, datetime
 from zipfile import ZIP_DEFLATED, ZipFile
 
-import pytest
 import duckdb
+import pytest
 
-from gridstream.caiso import IngestionError, build_url, ingest_trade_date, parse_archive, request_window
+from gridstream.caiso import (
+    IngestionError,
+    build_url,
+    ingest_trade_date,
+    parse_archive,
+    request_window,
+)
 
 
 def archive(csv_text: str) -> bytes:
@@ -17,8 +23,8 @@ def archive(csv_text: str) -> bytes:
 
 def test_request_window_is_california_day_in_utc():
     start, end = request_window(date(2025, 1, 15))
-    assert start == datetime(2025, 1, 15, 8, tzinfo=timezone.utc)
-    assert end == datetime(2025, 1, 16, 8, tzinfo=timezone.utc)
+    assert start == datetime(2025, 1, 15, 8, tzinfo=UTC)
+    assert end == datetime(2025, 1, 16, 8, tzinfo=UTC)
 
 
 def test_request_window_accounts_for_daylight_saving():
@@ -42,7 +48,7 @@ def test_parse_archive_normalizes_timestamps_and_units_are_mw():
         "2025-04-15T08:00:00,2025-04-15T09:00:00,CA ISO-TAC,22500.5\n"
     )
     [record] = parse_archive(raw)
-    assert record.interval_start == datetime(2025, 4, 15, 8, tzinfo=timezone.utc)
+    assert record.interval_start == datetime(2025, 4, 15, 8, tzinfo=UTC)
     assert record.demand_mw == 22500.5
     assert record.market_run_id == "DAM"
     assert record.area == "CA ISO-TAC"
