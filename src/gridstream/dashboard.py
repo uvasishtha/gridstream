@@ -86,10 +86,14 @@ def _render_overview(database_path: Path, area: str, node: str, start: date, end
     col2.metric("Selected-period average price", f"${mean_price:,.2f}/MWh" if mean_price is not None else "—")
     col3.metric("Demand anomalies", f"{len(demand_flags):,}")
     col4.metric("Price anomalies", f"{len(price_flags):,}")
-    if not demand.empty:
+    if demand.empty:
+        st.info("No actual demand observations exist for these filters.")
+    else:
         st.plotly_chart(_plot_demand(demand, demand_flags, f"Actual CAISO demand · {area}"),
                         width="stretch")
-    if not prices.empty:
+    if prices.empty:
+        st.info("No day-ahead price observations exist for these filters.")
+    else:
         localized = _localize(prices)
         figure = px.line(localized, x="time_pacific", y="price_per_mwh",
                          labels={"time_pacific": "Interval start (Pacific)",
@@ -144,7 +148,10 @@ def _render_demand(database_path: Path, area: str, start: date, end: date) -> No
             st.caption(f"Run {run_id} · evaluation {run.iloc[0]['evaluation_start']} to "
                        f"{run.iloc[0]['evaluation_end']}; forecasts use actuals only up to each cutoff.")
             metrics = forecast_run_metrics(database_path, run_id)
-            st.dataframe(metrics, width="stretch", hide_index=True)
+            if metrics.empty:
+                st.info("The latest model run has no persisted evaluation metrics.")
+            else:
+                st.dataframe(metrics, width="stretch", hide_index=True)
             evaluation = forecast_values(database_path, run_id, "evaluation")
             if not evaluation.empty:
                 pivot = evaluation.pivot(index="interval_start", columns="model_name", values="forecast_mw")
@@ -183,8 +190,10 @@ def _render_prices(database_path: Path, node: str, start: date, end: date) -> No
         st.plotly_chart(figure, width="stretch")
         volatility = price_volatility(database_path, node, start, end)
         st.subheader("Daily price distribution")
-        st.dataframe(volatility, width="stretch", hide_index=True)
-        if not volatility.empty:
+        if volatility.empty:
+            st.info("No daily price-volatility results exist for these filters.")
+        else:
+            st.dataframe(volatility, width="stretch", hide_index=True)
             chart = px.line(volatility, x="trade_date", y="price_volatility_stddev_per_mwh", markers=True,
                             labels={"trade_date": "California trade date",
                                     "price_volatility_stddev_per_mwh": "Price standard deviation ($/MWh)"},
