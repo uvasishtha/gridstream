@@ -17,7 +17,7 @@
 - [x] Python 3.12 tests, lint, dbt parse, and Airflow DAG import checks pass locally
 - [x] Build and start the Compose services, then verify Airflow, PostgreSQL, scheduler health, and the live dbt task
 
-## Phase 3 — local portfolio MVP (in progress)
+## Phase 3 — local portfolio MVP (complete)
 
 Keep the project local and data-backed. Build a Streamlit dashboard over DuckDB and dbt outputs, with:
 
@@ -29,7 +29,7 @@ Keep the project local and data-backed. Build a Streamlit dashboard over DuckDB 
 - [x] Add unit, integration, and dbt tests for features, recursive evaluation, anomalies, marts, and dashboard queries
 - [x] Document clean local setup, reproducible commands, model semantics, and data limitations
 - [x] Validate a 36-day live CAISO backfill, dbt transformations, model outputs, anomaly results, and dashboard queries
-- [ ] Capture a representative browser screenshot for the README
+- [x] Capture a representative browser screenshot for the README
 - [x] Publish the Phase 3 branch and review GitHub Actions results
 
 ### Proposed local architecture

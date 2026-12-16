@@ -2,6 +2,18 @@
 
 GridStream ingests CAISO OASIS data into DuckDB and turns it into tested analytical marts, evaluated demand forecasts, explainable price and demand anomaly flags, and an interactive local dashboard. It preserves bounded, recoverable ingestion workflows, raw archival, dbt transformations, and optional Airflow orchestration.
 
+![GridStream dashboard showing real CAISO demand, day-ahead prices, and detected demand anomalies](docs/images/gridstream-dashboard.png)
+
+*Live CAISO sample, CA ISO-TAC demand and SP15 day-ahead LMP, November 11–December 10, 2026. The dashboard is interactive when run locally.*
+
+### Technology stack
+
+- **Python and DuckDB** for ingestion, raw response archival, data quality, model outputs, and local analytical storage.
+- **dbt Core with dbt-duckdb** for tested, lineage-aware demand, forecast-accuracy, and price marts.
+- **scikit-learn** for the evaluated recursive demand model; seasonal robust statistics for interpretable anomaly flags.
+- **Streamlit and Plotly** for local interactive exploration of demand, forecasts, price volatility, and anomalies.
+- **Apache Airflow, Docker Compose, and PostgreSQL** for optional local orchestration and Airflow metadata; Airflow and dbt run in separate containers to preserve dependency constraints.
+
 ## Data sources and semantics
 
 - **Day-ahead demand forecast:** `SLD_FCST`, market run `DAM`.
@@ -63,10 +75,10 @@ docker-compose.yml     Airflow, Postgres metadata database, persistent data volu
 
 ## Local setup
 
-Python 3.11 or newer is required for core ingestion. Use Python 3.12 for local dbt and Airflow runs; Airflow is pinned to a Python 3.12 container. The host's Python 3.14 can run GridStream core and tests, but dbt's pinned dependencies currently require Python 3.12.
+Use Python 3.12 for the complete local workflow, including dbt. Airflow runs in its pinned Python 3.12 container. Python 3.11 or newer can run the core ingestion package, but Python 3.12 is the tested setup for the full portfolio workflow.
 
 ```bash
-python3 -m venv .venv
+python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e '.[dev,analytics,dashboard]'
 pytest
@@ -179,11 +191,28 @@ streamlit run src/gridstream/dashboard.py
 
 The dashboard reads the DuckDB file selected in its sidebar (default `GRIDSTREAM_DATABASE`), and has Pacific trade-date, area, and node filters. It displays actual demand, matched CAISO forecast accuracy, model holdout and future forecasts, day-ahead prices, daily price distribution, anomaly markers and explanations, source coverage, and explicit empty states when data or model runs are unavailable. It reads real ingested CAISO rows only; tests use isolated fixtures and the dashboard never fabricates demo observations.
 
-### Clean local demo workflow
+### Run with previously ingested local data
 
-In a fresh local checkout, set `GRIDSTREAM_DATABASE` and `GRIDSTREAM_RAW_DIR` if you want storage outside `data/`. Backfill a bounded multi-week period (forecasting requires several complete weeks of hourly actual demand), then build and score the outputs:
+No CAISO requests are made in this workflow. Point every command at an existing GridStream DuckDB database containing ingested demand and price history; the raw archive is not needed to query or rebuild analytics:
 
 ```bash
+export GRIDSTREAM_DATABASE=/path/to/gridstream.duckdb
+dbt source freshness --project-dir dbt --profiles-dir dbt
+dbt build --project-dir dbt --profiles-dir dbt
+gridstream forecast --area 'CA ISO-TAC'
+gridstream anomalies --dataset all
+streamlit run src/gridstream/dashboard.py
+```
+
+If the database is already at the default `data/gridstream.duckdb`, no environment variable is required. Keep `GRIDSTREAM_DATABASE` set to the same file for GridStream, dbt, and the dashboard.
+
+### Ingest live CAISO data, then build the demo
+
+This workflow makes live requests to CAISO OASIS. In a fresh clone, the database and raw archives start empty and are intentionally not included in Git. Choose a bounded multi-week window (forecasting requires several complete weeks of hourly actual demand), then build and score the outputs:
+
+```bash
+export GRIDSTREAM_DATABASE=data/gridstream.duckdb
+export GRIDSTREAM_RAW_DIR=data/raw
 gridstream backfill --start 2026-10-01 --end 2026-11-07 \
   --datasets demand_forecast actual_demand wholesale_prices --interval 3
 dbt source freshness --project-dir dbt --profiles-dir dbt
@@ -193,7 +222,7 @@ gridstream anomalies --dataset all
 streamlit run src/gridstream/dashboard.py
 ```
 
-The backfill makes one CAISO request per selected dataset and trade date; start with a smaller range to confirm endpoint availability and allow time for OASIS responses. The example dates are a bounded command template. CAISO's published history and late/revised actuals limit the available forecast training window; report the actual run's date range and metrics when demonstrating the project. Compose's DuckDB lives in a named container volume; host-run dashboard commands use the host database path, so use the same `GRIDSTREAM_DATABASE` for local ingestion, dbt, forecasting, anomaly detection, and Streamlit.
+The backfill makes one CAISO request per selected dataset and trade date; start with a smaller range to confirm endpoint availability and allow time for OASIS responses. The example dates are a bounded command template and may need to be adjusted to dates currently available from OASIS. CAISO's published history and late/revised actuals limit the available forecast training window; report the actual run's date range and metrics when demonstrating the project. Compose's DuckDB lives in a named container volume; host-run dashboard commands use the host database path, so use the same `GRIDSTREAM_DATABASE` for local ingestion, dbt, forecasting, anomaly detection, and Streamlit.
 
 ## Data quality and tests
 
@@ -201,7 +230,7 @@ The backfill makes one CAISO request per selected dataset and trade date; start 
 
 ```bash
 pytest
-ruff check src tests
+ruff check src tests airflow/dags
 dbt parse --project-dir dbt --profiles-dir dbt --no-partial-parse
 ```
 
