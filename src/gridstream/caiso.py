@@ -11,6 +11,7 @@ import time as time_module
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -22,8 +23,10 @@ from gridstream.db import connect
 LOGGER = logging.getLogger(__name__)
 BASE_URL = "https://oasis.caiso.com/oasisapi/SingleZip"
 SOURCE = "CAISO OASIS SLD_FCST"
-MAX_ATTEMPTS = 3
+MAX_ATTEMPTS = 5
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+RETRY_BACKOFF_SECONDS = 5.0
+MAX_RETRY_DELAY_SECONDS = 300.0
 
 
 class IngestionError(RuntimeError):
@@ -61,9 +64,28 @@ def build_url(start: datetime, end: datetime, market_run_id: str = "DAM") -> str
     return f"{BASE_URL}?{urlencode(params)}"
 
 
+def _retry_delay(attempt: int, retry_after: str | None = None) -> float:
+    """Honor Retry-After, or use bounded exponential backoff when it is absent."""
+    if retry_after:
+        try:
+            delay = float(retry_after)
+        except ValueError:
+            try:
+                retry_at = parsedate_to_datetime(retry_after)
+                if retry_at.tzinfo is None:
+                    retry_at = retry_at.replace(tzinfo=UTC)
+                delay = (retry_at - datetime.now(UTC)).total_seconds()
+            except (TypeError, ValueError, OverflowError):
+                delay = 0.0
+        if math.isfinite(delay) and delay > 0:
+            return delay
+    return min(RETRY_BACKOFF_SECONDS * (2 ** (attempt - 1)), MAX_RETRY_DELAY_SECONDS)
+
+
 def fetch_archive(url: str, timeout: float = 30.0, attempts: int = MAX_ATTEMPTS) -> bytes:
-    """Fetch a CAISO ZIP response with bounded retries and exponential backoff."""
+    """Fetch a CAISO ZIP response with bounded retries and rate-limit backoff."""
     for attempt in range(1, attempts + 1):
+        retry_after = None
         try:
             request = Request(url, headers={"User-Agent": "GridStream/0.1 (public data ingestion)"})
             with urlopen(request, timeout=timeout) as response:
@@ -74,6 +96,7 @@ def fetch_archive(url: str, timeout: float = 30.0, attempts: int = MAX_ATTEMPTS)
         except HTTPError as exc:
             if exc.code not in RETRYABLE_STATUS or attempt == attempts:
                 raise IngestionError(f"CAISO request failed with HTTP {exc.code}") from exc
+            retry_after = exc.headers.get("Retry-After") if exc.headers else None
             LOGGER.warning("Retrying CAISO request after HTTP %s (attempt %s/%s)", exc.code, attempt, attempts)
         except URLError as exc:
             if attempt == attempts:
@@ -84,7 +107,9 @@ def fetch_archive(url: str, timeout: float = 30.0, attempts: int = MAX_ATTEMPTS)
                 raise IngestionError("CAISO request timed out") from exc
             LOGGER.warning("Retrying CAISO request after timeout (attempt %s/%s)", attempt, attempts)
         if attempt < attempts:
-            time_module.sleep(0.5 * (2 ** (attempt - 1)))
+            delay = _retry_delay(attempt, retry_after)
+            LOGGER.info("Waiting %.1f seconds before retrying CAISO request", delay)
+            time_module.sleep(delay)
     raise IngestionError("CAISO request exhausted retries")
 
 

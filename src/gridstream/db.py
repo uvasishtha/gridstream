@@ -6,6 +6,17 @@ import duckdb
 
 
 def connect(path: Path | str) -> duckdb.DuckDBPyConnection:
+    """Open a database and ensure the current GridStream schema exists."""
+    return initialize_database(path)
+
+
+def initialize_database(path: Path | str) -> duckdb.DuckDBPyConnection:
+    """Open or create a database and add any missing GridStream schemas/tables.
+
+    Existing tables and rows are preserved. This is safe to call repeatedly and
+    is also the supported entry point for upgrading an older database file.
+    The returned connection is initialized and owned by the caller.
+    """
     db_path = Path(path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     connection = duckdb.connect(str(db_path))
