@@ -1,79 +1,111 @@
 # GridStream
 
-GridStream is a local-first CAISO electricity data platform. It collects day-ahead demand forecasts and market data, records source responses and ingestion status, and turns normalized data into quality checks, SQL analytics, and interactive dashboards. It provides a repeatable way to inspect CAISO demand history without treating a forecast as observed demand or adding overlapping regional series together.
+GridStream is a local CAISO electricity market data platform for exploring demand forecasts, actual demand, and day-ahead wholesale prices. It turns public CAISO OASIS responses into archived, queryable data and analytics that support operational checks, forecasting experiments, and market analysis.
 
-![GridStream database-backed dashboard with CAISO demand and day-ahead prices](docs/images/gridstream-dashboard.png)
+California's grid operator publishes supply and demand information through OASIS. These data are useful for studying daily and seasonal load patterns, comparing forecasts with realized demand, and understanding how demand and wholesale prices move over time. GridStream keeps forecasts distinct from observed demand and avoids summing overlapping CAISO area series.
 
-*The database-backed Streamlit dashboard reads GridStream analytics tables. The separate forecast dashboard reads the CSV export described below.*
+![GridStream database-backed analytics dashboard](docs/images/gridstream-dashboard.png)
 
-## What it does
+*Previously captured database-backed Streamlit view using a local database named `gridstream-demo.duckdb`. That database is not tracked; displayed values are illustrative and do not describe the current local database or a fresh clone.*
 
-- **Ingests CAISO OASIS data:** day-ahead demand forecasts (`SLD_FCST`), actual demand (`SLD_FCST` with the `ACTUAL` market run), and day-ahead locational marginal prices (`PRC_LMP`).
-- **Runs bounded backfills and incremental recovery:** each California trade date is tracked independently, successful dates are skipped on normal reruns, and failed dates can be retried. Transient HTTP errors use bounded retries and honor CAISO `Retry-After` headers.
-- **Keeps raw and normalized data:** response ZIPs are archived, their bytes and metadata are recorded in DuckDB, and parsed observations are upserted into analytics tables.
-- **Checks data quality:** validates intervals, values, completeness, freshness, and ingestion metadata, then records results in `ops.quality_results`.
-- **Builds SQL analytics:** dbt models create hourly and daily demand and price marts, regional profiles, and matched forecast accuracy when both forecast and actual data are present.
-- **Supports forecasting and anomaly analysis:** a seasonal-naive benchmark and random-forest model are evaluated on held-out actual demand; seasonal robust checks record demand and price anomalies.
-- **Provides two Streamlit/Plotly dashboards:** one reads database-backed marts and computed outputs; the other visualizes the current CA ISO-TAC forecast CSV without connecting to DuckDB.
+## Contents
 
-## Dashboard preview and capabilities
+- [What is implemented](#what-is-implemented)
+- [Architecture](#architecture)
+- [Technology stack](#technology-stack)
+- [Dashboard preview](#dashboard-preview)
+- [Forecasting methodology](#forecasting-methodology)
+- [Data coverage and limitations](#data-coverage-and-limitations)
+- [Installation](#installation)
+- [Run the dashboards](#run-the-dashboards)
+- [Ingest and analyze data](#ingest-and-analyze-data)
+- [Run Airflow with Docker Compose](#run-airflow-with-docker-compose)
+- [Repository layout](#repository-layout)
+- [Tests and lint](#tests-and-lint)
+- [Future improvements](#future-improvements)
 
-The database-backed dashboard shows actual demand, forecast accuracy, day-ahead prices, persisted model forecasts, source coverage, and anomaly flags when the corresponding tables have data. The **CSV-backed forecast dashboard** uses `caiso_demand_forecast.csv` and provides:
+## What is implemented
 
-- KPI cards for average, peak, minimum, and observation count.
-- An interactive hourly demand trend with timestamp and MW hover details.
-- Average demand by Pacific local hour, with the peak hour highlighted.
-- Daily peak demand and weekday-versus-weekend averages.
-- Automatically calculated insights for the highest-demand day, peak average hour, and weekday/weekend difference.
-- Date-range and hour-range filters that update all KPIs, insights, and charts.
-
-The current CSV contains **720 CA ISO-TAC hourly forecast observations** for **November 15–December 14, 2026**. It is an export of the CA ISO-TAC area from the broader **25,920-row backfill across 36 CAISO areas**. The dashboard treats values as forecasts, not actual demand.
+- **CAISO OASIS ingestion:** Python clients load day-ahead demand forecasts (`SLD_FCST`), actual demand (`SLD_FCST` with the `ACTUAL` market run), and day-ahead locational marginal prices (`PRC_LMP`).
+- **Raw response archiving:** downloaded ZIP responses and request metadata are retained alongside parsed observations. Bounded backfills track success by dataset and trade date, skip completed dates on reruns, and can retry failed dates.
+- **DuckDB analytical storage:** raw source responses, normalized market observations, ingestion state, quality results, forecasts, metrics, and anomaly results are stored in DuckDB schemas.
+- **dbt transformations:** staging and intermediate models feed hourly and daily demand and price marts, demand profiles, forecast accuracy, and price volatility models.
+- **Airflow orchestration:** local DAGs cover incremental ingestion, bounded backfills, failed-date recovery, data quality, and dbt transformations. PostgreSQL is used for Airflow's metadata database; DuckDB holds GridStream data.
+- **Demand forecasting:** a recursive 24-hour forecast workflow evaluates a weekly seasonal-naive baseline and a Random Forest on a time-ordered holdout of actual demand.
+- **Model evaluation and comparison:** MAE, RMSE, WAPE, and bias are computed and persisted with holdout predictions, future forecasts, and run metadata.
+- **Interactive dashboards:** a DuckDB-backed Streamlit/Plotly market dashboard displays analytical marts and computed outputs when available. A separate CSV-backed dashboard explores the included CA ISO-TAC demand forecast export.
+- **Anomaly analysis:** demand and price observations can be compared with prior observations for the same Pacific local hour-of-week; results and explanations are persisted.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    O[CAISO OASIS API] --> I[Python ingestion clients]
+    O[CAISO OASIS] --> I[Python ingestion clients]
     I --> R[Raw ZIP archive and raw.caiso_responses]
     I --> D[DuckDB analytics tables]
-    I --> Q[DuckDB ops metadata and quality results]
-    D --> T[dbt SQL models and marts]
-    D --> M[Forecast and anomaly outputs]
-    T --> B[Database-backed Streamlit dashboard]
-    M --> B
-    X[caiso_demand_forecast.csv] --> C[CSV-backed Streamlit / Plotly dashboard]
-    A[Airflow] --> I
-    A --> Q
-    A --> T
-    P[PostgreSQL] -. Airflow metadata only .-> A
+    I --> Q[DuckDB ops ingestion and quality records]
+    D --> T[dbt staging and intermediate models]
+    T --> M[dbt analytical marts]
+    D --> F[Forecast training and evaluation]
+    F --> P[Persisted metrics and forecast outputs]
+    D --> A[Seasonal anomaly analysis]
+    M --> V[Database-backed Streamlit and Plotly dashboard]
+    P --> V
+    A --> V
+    S[Tracked CA ISO-TAC forecast CSV] --> C[CSV-backed Streamlit and Plotly dashboard]
+    AF[Airflow DAGs] --> I
+    AF --> Q
+    AF --> T
+    PG[(PostgreSQL Airflow metadata)] -. orchestration state .-> AF
 ```
 
-The database-backed path is **CAISO → Python ingestion → raw archives and DuckDB → dbt/analytics → database dashboard**. DuckDB stores CAISO raw responses, normalized observations, operational metadata, and analytical outputs. Airflow can schedule and retry pipeline tasks; its own orchestration metadata is stored separately in PostgreSQL.
+The main analytical path is **CAISO OASIS → Python ingestion → raw archives and DuckDB → dbt and analytics → dashboard**. The CSV dashboard is a separate showcase: it reads the tracked `caiso_demand_forecast.csv` file and does not query DuckDB or generate new data.
 
-The forecast showcase dashboard is a separate path: **CSV export → pandas → Streamlit and Plotly**. It reads the local CSV directly and does not query or modify DuckDB. The dashboard expects `caiso_demand_forecast.csv` in the project root; provide that input file when setting up a fresh clone, or set `GRIDSTREAM_FORECAST_CSV` to its location. The dashboard does not generate the export.
+## Technology stack
 
-## Data available in the current sample
+| Area | Technologies |
+| --- | --- |
+| Data ingestion | Python standard library HTTP/ZIP/CSV tools, CAISO OASIS responses |
+| Storage | DuckDB for raw, operational, and analytical data; PostgreSQL for Airflow metadata |
+| Orchestration | Apache Airflow, Docker Compose |
+| Transformation | SQL, dbt Core, dbt-duckdb |
+| Modeling | pandas, NumPy, scikit-learn |
+| Visualization | Streamlit, Plotly |
+| Quality | pytest, Ruff, dbt tests |
 
-| Dataset | Current sample | Notes |
+## Dashboard preview
+
+The screenshot above is the checked-in database-backed dashboard capture at [`docs/images/gridstream-dashboard.png`](docs/images/gridstream-dashboard.png). It is a real prior application capture, not a current view reproducible from the tracked data assets. The separate CSV-backed forecast dashboard has interactive filters, KPI cards, hourly and daily profiles, and weekday/weekend comparisons; no screenshot of that dashboard is included.
+
+To capture a fresh screenshot, launch the chosen dashboard using the commands below, open it in a browser, and save the capture under `docs/images/`. Only replace the existing image after confirming the new capture shows the intended dashboard and has no fabricated or placeholder data.
+
+## Forecasting methodology
+
+`gridstream forecast` reads **actual hourly demand** for one area. It aggregates source intervals by UTC hour, requires a continuous hourly history, and uses Pacific local calendar features. The current feature set includes cyclic hour-of-day, weekday, and day-of-year values; 24-hour and 168-hour lags; and the mean of the prior 24 observed or recursively predicted hours.
+
+The default evaluation uses the latest seven complete days as a chronological holdout. The model is trained only on history before that window. Both the baseline and model predict the holdout recursively, so predictions from earlier holdout hours feed later lag features. The baseline repeats the value from one week earlier. The Random Forest uses 200 trees, `min_samples_leaf=3`, all features, and `random_state=42`. After evaluation, a model is refit on all available actual-demand history and both approaches produce the next 24 hours. The run metadata, metrics, holdout predictions, and future predictions are written to DuckDB.
+
+Metrics are MAE and RMSE in MW, WAPE in percent, and mean signed error (bias) in MW. The implementation requires at least 14 days of usable training rows after the 168-hour seasonal lag, plus the selected holdout; the default seven-day holdout therefore needs at least 28 days of continuous hourly actual data. Forecast metrics are not reported here because the inspected local database currently has no actual-demand rows and no persisted forecast runs. Previously supplied local holdout values could not be independently verified against this state.
+
+This is a single-area, short-horizon baseline study. The current features do not include weather, prices, holidays, or grid events; it does not produce prediction intervals. Recursive errors can accumulate across the horizon, and the evaluation covers only one latest holdout window per run.
+
+## Data coverage and limitations
+
+The database and raw archives under `data/` are ignored by Git and are not included in a fresh clone. The repository does include one forecast CSV for the CSV dashboard. In the inspected local workspace, the ignored DuckDB database had:
+
+| Dataset | Inspected workspace | Fresh clone / limitations |
 | --- | --- | --- |
-| CA ISO-TAC forecast CSV | 720 hourly rows, Nov 15–Dec 14, 2026 | Powers the CSV-backed dashboard. |
-| All-area forecast backfill | 25,920 rows, 36 areas, same 30 dates | Stored in `analytics.demand_forecast` in the local DuckDB database. |
-| Actual demand and wholesale prices | Ingestion clients and tables are implemented | These tables are empty in the current local database; related analysis requires ingesting those datasets. |
+| Demand forecast | 26,736 rows across 36 areas, with observations from Apr 15, 2025 through Dec 14, 2026. The CA ISO-TAC series contains 744 rows in DuckDB. | Requires ingestion to recreate; does not represent actual demand. |
+| CA ISO-TAC forecast CSV | 720 hourly rows from Nov 15 through Dec 14, 2026. | Tracked in the repository and immediately usable by the CSV dashboard. |
+| Actual demand | 0 rows in the inspected database. | Ingestion is implemented; real observations are needed for forecast training and matched accuracy analysis. |
+| Wholesale prices | 0 rows in the inspected database. | Ingestion is implemented; real observations are needed for price marts and charts. |
+| Forecast runs and metrics | 0 persisted runs and 0 metric rows in the inspected database. | Generated by the forecast command after sufficient actual demand has been ingested. |
 
-CAISO area series include overlapping aggregates. Use `CA ISO-TAC` for the system-level forecast view; compare other areas separately rather than summing all areas.
+The extra 24 CA ISO-TAC DuckDB observations compared with the CSV come from a separate Apr 15, 2025 load in the local database. Data under `data/` is local state and is not a reproducible repository asset. CAISO area series overlap; use `CA ISO-TAC` for the system-level view and analyze other areas separately instead of summing them.
 
-## Technology
+## Installation
 
-- **Python** for ingestion clients, orchestration, validation, forecasting, and dashboard code.
-- **DuckDB** for the local analytical database and **SQL/dbt** for transformations and marts.
-- **Streamlit, pandas, and Plotly** for interactive local dashboards and charts.
-- **scikit-learn** for the random-forest forecast model.
-- **Apache Airflow, Docker Compose, and PostgreSQL** for optional scheduled orchestration; PostgreSQL stores Airflow metadata, not CAISO analytics.
-- **pytest and Ruff** for tests and lint checks.
-
-## Setup
-
-Python 3.12 is the tested environment for the complete workflow. The core package supports Python 3.11 or newer.
+Use Python 3.12 for the full workflow, especially the pinned dbt integration. The checked-in CI configuration uses Python 3.12; the package itself declares Python 3.11 or newer.
 
 ```bash
 git clone https://github.com/uvasishtha/gridstream.git
@@ -84,81 +116,105 @@ python -m pip install --upgrade pip
 python -m pip install -e '.[dev,analytics,dashboard]'
 ```
 
-Set the local database and raw archive paths if you want to override their defaults (`data/gridstream.duckdb` and `data/raw`):
+The CSV dashboard uses the tracked CSV by default. Set `GRIDSTREAM_FORECAST_CSV` to use a different file. The ingestion CLI reads these optional environment variables:
 
-```bash
-export GRIDSTREAM_DATABASE=data/gridstream.duckdb
-export GRIDSTREAM_RAW_DIR=data/raw
-export GRIDSTREAM_LOG_LEVEL=INFO
-```
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `GRIDSTREAM_DATABASE` | `data/gridstream.duckdb` | DuckDB database path |
+| `GRIDSTREAM_RAW_DIR` | `data/raw` | Directory for raw CAISO response archives |
+| `GRIDSTREAM_LOG_LEVEL` | `INFO` | Python log level |
+| `GRIDSTREAM_FORECAST_CSV` | repository `caiso_demand_forecast.csv` | CSV dashboard input path |
 
-The CSV forecast dashboard only needs the `dashboard` extra and the CSV file. The database is not required to run it.
+No CAISO credentials are required for the public OASIS endpoints. Ingestion commands make live requests; use bounded date ranges and request intervals.
 
 ## Run the dashboards
 
-Start the **CSV-backed CA ISO-TAC forecast dashboard**:
+Launch the standalone forecast CSV dashboard:
 
 ```bash
 streamlit run src/gridstream/forecast_dashboard.py
 ```
 
-Start the **database-backed market analytics dashboard** after loading data and building the dbt marts:
+Launch the DuckDB-backed market dashboard after ingesting data and building dbt marts:
 
 ```bash
 streamlit run src/gridstream/dashboard.py
 ```
 
-The database-backed dashboard reads from DuckDB in read-only mode and displays explicit empty states when marts or source observations are unavailable.
+The database-backed dashboard opens with explicit setup or empty states when source data or derived tables are missing. It reads the DuckDB database in read-only mode.
 
-## Run ingestion and analytics
+## Ingest and analyze data
 
-The CLI creates missing GridStream database schemas and tables additively when it opens a write connection. The backfill range is inclusive and makes live CAISO requests; pace requests and keep the date range bounded.
+The CLI creates the required DuckDB schemas additively when it opens a write connection. A backfill start and end date are inclusive.
 
 ```bash
-# One bounded forecast-only backfill
+# A bounded demand-forecast backfill
 gridstream backfill --start 2026-11-15 --end 2026-12-14 --interval 3
 
-# Retry only failed dates in that same range
+# Retry only failed dates for that dataset and date range
 gridstream backfill --start 2026-11-15 --end 2026-12-14 --retry-failed --interval 3
 
-# Backfill multiple datasets
+# Ingest all supported datasets for a bounded date range
 gridstream backfill --start YYYY-MM-DD --end YYYY-MM-DD \
   --datasets demand_forecast actual_demand wholesale_prices --interval 3
 
-# Validate one dataset/date
+# Validate one dataset for a California trade date
 gridstream quality --dataset demand_forecast --date 2026-12-14
 
-# Build SQL marts after source data is available
+# Build source freshness and dbt analytical models
+dbt source freshness --project-dir dbt --profiles-dir dbt
 dbt build --project-dir dbt --profiles-dir dbt
 
-# Run model evaluation and anomaly analysis after actual demand/prices are loaded
+# Evaluate actual-demand forecasts and refresh anomaly results
 gridstream forecast --area 'CA ISO-TAC'
 gridstream anomalies --dataset all
 ```
 
-The `actual` and `lmp` CLI commands ingest a single trade date. `GRIDSTREAM_DATABASE`, `GRIDSTREAM_RAW_DIR`, and `GRIDSTREAM_LOG_LEVEL` configure the CLI. No CAISO credentials are required for public OASIS data.
+Other CLI commands include `gridstream actual --date YYYY-MM-DD`, `gridstream lmp --date YYYY-MM-DD`, and `gridstream incremental --lookback-days 3`. Run `gridstream --help` or `gridstream <command> --help` for options. Forecasting needs enough continuous actual-demand history; the included CSV contains forecasts and cannot be used as actuals.
+
+## Run Airflow with Docker Compose
+
+Docker Compose runs Airflow, PostgreSQL, and the GridStream CLI. Copy `.env.example` to `.env` and set non-empty values for `AIRFLOW_DB_PASSWORD`, `AIRFLOW_SECRET_KEY`, `AIRFLOW_ADMIN_USERNAME`, and `AIRFLOW_ADMIN_PASSWORD`. For example, generate hex values with `openssl rand -hex 24` for the database password and secret key, and set a local admin username and password. Keep `.env` private; it is ignored by Git.
+
+Build the dbt image used by the Airflow dbt DAG, then start the services:
+
+```bash
+cp .env.example .env
+# Edit .env and set the required credentials before starting services.
+docker compose --profile dbt build dbt-runner
+docker compose up --build airflow-init airflow-scheduler airflow-webserver
+```
+
+Open Airflow at `http://localhost:8080` and sign in with the configured admin credentials. The compose file mounts a named volume for DuckDB and raw files. Stop the services with `docker compose down`; add `-v` only if you intend to remove the persisted Compose volumes and their data.
 
 ## Repository layout
 
 ```text
-src/gridstream/       ingestion, DuckDB schema, backfill, quality, analytics, dashboards, CLI
-dbt/models/           staging, intermediate, and mart SQL
-airflow/dags/         daily, backfill, recovery, quality, and dbt workflows
-tests/                ingestion, backfill, analytics, and dashboard tests
-docs/images/          dashboard screenshots
-caiso_demand_forecast.csv  local CSV input for the forecast dashboard
+src/gridstream/      ingestion, storage, quality, forecasting, analytics, dashboards, CLI
+dbt/models/          staging, intermediate, and mart SQL models
+dbt/tests/           custom SQL data test
+airflow/dags/        daily, backfill, recovery, quality, and dbt workflows
+tests/               Python unit and integration tests
+docs/images/         checked-in dashboard screenshot
+caiso_demand_forecast.csv  tracked CSV dashboard input
 ```
 
-## Next steps
-
-- Populate actual demand and wholesale LMP tables for the selected period.
-- Compare day-ahead forecasts against matched actual intervals by area, hour, and date.
-- Add price and demand views to the current CSV dashboard or refresh the database-backed dashboard with the populated marts.
-
 ## Tests and lint
+
+The suite includes ingestion, pipeline, forecast, anomaly, dbt, Airflow, and dashboard checks. The dbt integration test is skipped on Python 3.14 and runs on Python 3.12 in CI.
 
 ```bash
 pytest
 ruff check src tests airflow/dags
 dbt parse --project-dir dbt --profiles-dir dbt --no-partial-parse
 ```
+
+The dbt project currently contains 17 models and 28 generated schema and SQL tests.
+
+## Future improvements
+
+- Populate actual-demand and day-ahead price history so the actual-vs-forecast and price analyses can be evaluated on real observations.
+- Add a repeatable evaluation report across multiple holdout windows, seasons, areas, and forecast horizons.
+- Test weather, holiday, and grid-event features, and evaluate prediction intervals.
+- Add price and demand views to the CSV dashboard or use the database-backed dashboard once its marts are populated.
+- Add freshness monitoring and reviewed alerts for failed ingestion or anomalous observations.
